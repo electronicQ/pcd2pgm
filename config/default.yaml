@@ -1,0 +1,42 @@
+# 路径相对于本配置文件；input_map 应指向包含 manifest.yaml/scans.yaml 的 v4 地图包。
+input_map: /home/gzq/voxel_slam_ws/maps/Mainbuilding_sc_map
+output_dir: '' # 留空：<input_map>/processed；已有结果须显式 --overwrite。
+outputs:
+  save_full: true
+  save_nonground: true
+  save_obstacles: true
+  save_grid: true
+  full_leaf_m: 0.20
+  nonground_leaf_m: 0.20
+  obstacles_leaf_m: 0.10
+window:
+  scans: 20
+  stride_scans: 10 # 每帧只输出一次，重叠部分作为拟合上下文。
+preprocess:
+  leaf_m: 0.10
+  radius_filter_enabled: false
+  radius_m: 0.30
+  min_neighbors: 3
+# 地图 Z 轴须向上；第一版适用于地面平台/手持、单层含缓坡的地图。
+ground:
+  tile_size_m: 2.0
+  halo_m: 0.5
+  max_slope_deg: 25.0
+  fit_distance_m: 0.08
+  min_support: 30
+  min_inlier_ratio: 0.30
+  ransac_iterations: 300
+  seed_radius_m: 2.0
+  sensor_height_min_m: 0.20
+  sensor_height_max_m: 2.50
+  continuity_height_m: 0.15
+  continuity_angle_deg: 10.0
+  remove_height_m: 0.10 # 已知地面处保留 h>此值；地面以下也移除，未知处保留。
+  free_height_m: 0.10 # 仅 |h|<=此值的观测支持空闲栅格。
+obstacles:
+  min_height_m: 0.30 # 沿地图 Z 方向到局部地面的有符号高度，包含端点。
+  max_height_m: 1.50
+grid:
+  resolution_m: 0.10
+  margin_m: 1.0
+  max_cells: 100000000 # 防止异常坐标导致超大图片；不裁掉数据以满足限制。

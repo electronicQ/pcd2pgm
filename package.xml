@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>voxel_map_tools</name><version>0.1.0</version>
+  <description>Offline v4 scan-map fusion, local ground removal and Nav2 map export.</description>
+  <maintainer email="gzq@example.com">gzq</maintainer><license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>libpcl-all-dev</depend><depend>yaml-cpp</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
