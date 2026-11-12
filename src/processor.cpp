@@ -110,6 +110,7 @@ struct Scan {
   Eigen::Matrix4d transform;
   Eigen::Vector3d position;
   std::size_t points;
+  double stamp;
 };
 bool under(const fs::path &path, const fs::path &root) {
   auto p = path.begin(), r = root.begin();
@@ -145,7 +146,13 @@ std::vector<Scan> read_index(const Config &c) {
     Eigen::Matrix4d tf = Eigen::Matrix4d::Identity();
     tf.topLeftCorner<3, 3>() = q.normalized().toRotationMatrix();
     tf.topRightCorner<3, 1>() = t;
-    scans.push_back({file, tf, t, row["points"].as<std::size_t>()});
+    double stamp =
+        row["stamp"] ? row["stamp"].as<double>() : double(scans.size());
+    if (c.dynamic.enabled && (!row["stamp"] || !std::isfinite(stamp) ||
+                              (!scans.empty() && stamp <= scans.back().stamp)))
+      throw std::runtime_error("dynamic removal requires finite, strictly "
+                               "increasing scan timestamps");
+    scans.push_back({file, tf, t, row["points"].as<std::size_t>(), stamp});
   }
   return scans;
 }
@@ -181,6 +188,7 @@ struct Plane {
   }
 };
 using Models = std::map<Key, Plane>;
+using Hypotheses = std::map<Key, std::vector<Plane>>;
 struct Counters {
   std::uint64_t input = 0, finite = 0, nonfinite = 0, core_scans = 0,
                 processed = 0, known = 0, unknown = 0, ground = 0, below = 0,
@@ -188,9 +196,8 @@ struct Counters {
   std::uint64_t windows = 0, tiles = 0, fit_failed = 0, candidate_planes = 0,
                 accepted_planes = 0;
 };
-Models ground_models(const Cloud::ConstPtr &cloud,
-                     const std::vector<Eigen::Vector3d> &trajectory,
-                     const Config &c, Counters &n) {
+Models fit_ground_candidates(const Cloud::ConstPtr &cloud, const Config &c,
+                             Counters &n) {
   std::map<Key, std::vector<int>> cells;
   for (std::size_t i = 0; i < cloud->size(); ++i)
     cells[xy((*cloud)[i].x, (*cloud)[i].y, c.tile_size)].push_back(int(i));
@@ -307,64 +314,91 @@ Models ground_models(const Cloud::ConstPtr &cloud,
     } else
       ++n.fit_failed;
   }
-  std::queue<Key> queue;
-  // Select the lowest admissible nearby surface for each trajectory sample,
-  // rather than accepting every horizontal tabletop under the sensor.
+  return models;
+}
+// Confirm AFTER merging observations across all windows. Retain competing
+// heights/normals until confirmation, so a well-supported ceiling cannot
+// replace a less frequently observed ground candidate before connectivity is
+// checked.
+Models confirm_ground(Hypotheses &hypotheses,
+                      const std::vector<Eigen::Vector3d> &trajectory,
+                      const Config &c, Counters &n) {
+  using Node = std::pair<Key, std::size_t>;
+  std::queue<Node> queue;
+  const int reach = int(std::ceil(c.seed_radius / c.tile_size)) + 1;
   for (const auto &pose : trajectory) {
-    auto center = xy(pose.x(), pose.y(), c.tile_size);
-    int reach = int(std::ceil(c.seed_radius / c.tile_size)) + 1;
-    auto chosen = models.end();
-    double low = std::numeric_limits<double>::infinity();
+    const auto center = xy(pose.x(), pose.y(), c.tile_size);
+    auto chosen = hypotheses.end();
+    std::size_t chosen_index = 0;
+    double lowest = std::numeric_limits<double>::infinity();
     for (int dx = -reach; dx <= reach; ++dx)
       for (int dy = -reach; dy <= reach; ++dy) {
-        auto it = models.find({center.x + dx, center.y + dy, 0});
-        if (it == models.end())
+        auto it = hypotheses.find({center.x + dx, center.y + dy, 0});
+        if (it == hypotheses.end())
           continue;
-        const double cx = (it->first.x + .5) * c.tile_size,
-                     cy = (it->first.y + .5) * c.tile_size;
+        const double cx = (it->first.x + .5) * c.tile_size;
+        const double cy = (it->first.y + .5) * c.tile_size;
         if (std::hypot(cx - pose.x(), cy - pose.y()) > c.seed_radius)
           continue;
-        double z = it->second.z(pose.x(), pose.y()), h = pose.z() - z;
-        if (h < c.sensor_height_min || h > c.sensor_height_max)
-          continue;
-        if (z < low) {
-          low = z;
+        for (std::size_t j = 0; j < it->second.size(); ++j) {
+          const double z = it->second[j].z(pose.x(), pose.y());
+          const double h = pose.z() - z;
+          if (h < c.sensor_height_min || h > c.sensor_height_max || z >= lowest)
+            continue;
+          lowest = z;
           chosen = it;
+          chosen_index = j;
         }
       }
-    if (chosen != models.end() && !chosen->second.accepted) {
-      chosen->second.accepted = true;
-      queue.push(chosen->first);
+    if (chosen != hypotheses.end() && !chosen->second[chosen_index].accepted) {
+      chosen->second[chosen_index].accepted = true;
+      queue.push({chosen->first, chosen_index});
     }
   }
   const std::array<Key, 4> offsets = {Key{1, 0, 0}, Key{-1, 0, 0}, Key{0, 1, 0},
                                       Key{0, -1, 0}};
   while (!queue.empty()) {
-    auto k = queue.front();
+    const auto node = queue.front();
     queue.pop();
-    const auto &a = models.at(k);
+    const auto k = node.first;
+    const auto &a = hypotheses.at(k)[node.second];
     for (const auto &offset : offsets) {
-      Key next{k.x + offset.x, k.y + offset.y, 0};
-      auto it = models.find(next);
-      if (it == models.end() || it->second.accepted)
+      const Key next{k.x + offset.x, k.y + offset.y, 0};
+      auto it = hypotheses.find(next);
+      if (it == hypotheses.end())
         continue;
-      auto &b = it->second;
-      double x = (k.x + .5 + offset.x * .5) * c.tile_size,
-             y = (k.y + .5 + offset.y * .5) * c.tile_size;
-      double dot =
-          std::clamp(a.coeff.head<3>().dot(b.coeff.head<3>()), -1.0, 1.0);
-      if (std::abs(a.z(x, y) - b.z(x, y)) <= c.continuity_height &&
-          std::acos(dot) * 180 / pi <= c.continuity_angle_deg) {
-        b.accepted = true;
-        queue.push(next);
+      const double x = (k.x + .5 + offset.x * .5) * c.tile_size;
+      const double y = (k.y + .5 + offset.y * .5) * c.tile_size;
+      for (std::size_t j = 0; j < it->second.size(); ++j) {
+        auto &b = it->second[j];
+        if (b.accepted)
+          continue;
+        const double dot =
+            std::clamp(a.coeff.head<3>().dot(b.coeff.head<3>()), -1., 1.);
+        if (std::abs(a.z(x, y) - b.z(x, y)) <= c.continuity_height &&
+            std::acos(dot) * 180 / pi <= c.continuity_angle_deg) {
+          b.accepted = true;
+          queue.push({next, j});
+        }
       }
     }
   }
-  for (const auto &kv : models)
-    if (kv.second.accepted)
+  Models result;
+  for (const auto &kv : hypotheses) {
+    const Plane *best = nullptr;
+    for (const auto &plane : kv.second) {
+      if (!plane.accepted)
+        continue;
       ++n.accepted_planes;
-  return models;
+      if (!best || plane.support > best->support)
+        best = &plane;
+    }
+    if (best)
+      result.emplace(kv.first, *best);
+  }
+  return result;
 }
+
 struct Grid {
   std::unordered_map<Key, std::uint8_t, Hash> cells;
   void mark(const Point &p, double res, std::uint8_t flag) {
@@ -461,6 +495,7 @@ void write_yaml(const fs::path &p, const YAML::Node &n) {
 } // namespace
 
 void Config::validate() const {
+  dynamic.validate();
   if (input_map.empty())
     throw std::invalid_argument("input_map is required");
   for (double v : {full_leaf, nonground_leaf, obstacles_leaf, processing_leaf,
@@ -523,6 +558,23 @@ YAML::Node Config::yaml() const {
   FIELD("grid", "resolution_m", grid_resolution);
   FIELD("grid", "margin_m", grid_margin);
   FIELD("grid", "max_cells", max_grid_cells);
+  FIELD("dynamic_removal", "enabled", dynamic.enabled);
+  FIELD("dynamic_removal", "protect_ground", dynamic.protect_ground);
+  FIELD("dynamic_removal", "min_free_ratio", dynamic.min_free_ratio);
+  FIELD("dynamic_removal", "voxel_m", dynamic.voxel_m);
+  FIELD("dynamic_removal", "ray_tolerance_m", dynamic.ray_tolerance_m);
+  FIELD("dynamic_removal", "endpoint_margin_m", dynamic.endpoint_margin_m);
+  FIELD("dynamic_removal", "min_range_m", dynamic.min_range_m);
+  FIELD("dynamic_removal", "max_range_m", dynamic.max_range_m);
+  FIELD("dynamic_removal", "time_bin_sec", dynamic.time_bin_sec);
+  FIELD("dynamic_removal", "min_free_bins", dynamic.min_free_bins);
+  FIELD("dynamic_removal", "min_free_span_sec", dynamic.min_free_span_sec);
+  FIELD("dynamic_removal", "occupied_time_margin_sec",
+        dynamic.occupied_time_margin_sec);
+  FIELD("dynamic_removal", "ray_stride_scans", dynamic.ray_stride_scans);
+  for (int i = 0; i < 3; ++i)
+    n["dynamic_removal"]["sensor_origin_imu_m"].push_back(
+        dynamic.sensor_origin_imu[i]);
 #undef FIELD
   return n;
 }
@@ -574,6 +626,27 @@ Config load_config(const fs::path &path) {
   READ("grid", "resolution_m", grid_resolution);
   READ("grid", "margin_m", grid_margin);
   READ("grid", "max_cells", max_grid_cells);
+  READ("dynamic_removal", "enabled", dynamic.enabled);
+  READ("dynamic_removal", "protect_ground", dynamic.protect_ground);
+  READ("dynamic_removal", "min_free_ratio", dynamic.min_free_ratio);
+  READ("dynamic_removal", "voxel_m", dynamic.voxel_m);
+  READ("dynamic_removal", "ray_tolerance_m", dynamic.ray_tolerance_m);
+  READ("dynamic_removal", "endpoint_margin_m", dynamic.endpoint_margin_m);
+  READ("dynamic_removal", "min_range_m", dynamic.min_range_m);
+  READ("dynamic_removal", "max_range_m", dynamic.max_range_m);
+  READ("dynamic_removal", "time_bin_sec", dynamic.time_bin_sec);
+  READ("dynamic_removal", "min_free_bins", dynamic.min_free_bins);
+  READ("dynamic_removal", "min_free_span_sec", dynamic.min_free_span_sec);
+  READ("dynamic_removal", "occupied_time_margin_sec",
+       dynamic.occupied_time_margin_sec);
+  READ("dynamic_removal", "ray_stride_scans", dynamic.ray_stride_scans);
+  if (n["dynamic_removal"] && n["dynamic_removal"]["sensor_origin_imu_m"]) {
+    auto v =
+        n["dynamic_removal"]["sensor_origin_imu_m"].as<std::vector<double>>();
+    if (v.size() != 3)
+      throw std::invalid_argument("sensor_origin_imu_m needs three values");
+    c.dynamic.sensor_origin_imu = Eigen::Vector3d(v[0], v[1], v[2]);
+  }
 #undef READ
   c.validate();
   return c;
@@ -606,10 +679,7 @@ YAML::Node process(const Config &input, bool overwrite) {
   Grid grid;
   Counters count;
   std::map<std::size_t, Cloud::Ptr> cache;
-  auto world = [&](std::size_t i) {
-    auto it = cache.find(i);
-    if (it != cache.end())
-      return it->second;
+  auto read_world = [&](std::size_t i) {
     Cloud raw;
     if (pcl::io::loadPCDFile(scans[i].file.string(), raw) < 0 ||
         raw.size() != scans[i].points)
@@ -631,13 +701,78 @@ YAML::Node process(const Config &input, bool overwrite) {
       q.intensity = std::isfinite(p.intensity) ? p.intensity : 0;
       result->push_back(q);
     }
+    return result;
+  };
+  std::unique_ptr<DynamicFilter> dynamic;
+  std::uint64_t dynamic_removed_points = 0, raw_finite_points = 0;
+  if (c.dynamic.enabled) {
+    dynamic.reset(new DynamicFilter(c.dynamic));
+    for (std::size_t i = 0; i < scans.size(); ++i) {
+      auto cloud = read_world(i);
+      raw_finite_points += cloud->size();
+      for (const auto &p : *cloud)
+        dynamic->hit(Eigen::Vector3d(p.x, p.y, p.z),
+                     scans[i].stamp - scans.front().stamp);
+      if (i % 100 == 0)
+        std::cout << "dynamic hits " << i << "/" << scans.size() << std::endl;
+    }
+    dynamic->prepare();
+    for (std::size_t i = 0; i < scans.size();
+         i += std::size_t(c.dynamic.ray_stride_scans)) {
+      auto cloud = read_world(i);
+      Eigen::Vector3d origin =
+          (scans[i].transform * Eigen::Vector4d(c.dynamic.sensor_origin_imu.x(),
+                                                c.dynamic.sensor_origin_imu.y(),
+                                                c.dynamic.sensor_origin_imu.z(),
+                                                1))
+              .head<3>();
+      for (const auto &p : *cloud)
+        dynamic->ray(origin, Eigen::Vector3d(p.x, p.y, p.z),
+                     scans[i].stamp - scans.front().stamp);
+      if (i % 100 == 0)
+        std::cout << "dynamic rays " << i << "/" << scans.size() << std::endl;
+    }
+    dynamic->finish();
+    std::cout << "dynamic evidence complete: " << dynamic->statistics()
+              << std::endl;
+  }
+  Models models;
+  bool apply_dynamic = false;
+  std::uint64_t protected_in_read = 0, ground_protected_points = 0;
+  auto world = [&](std::size_t i) {
+    auto it = cache.find(i);
+    if (it != cache.end())
+      return it->second;
+    auto result = read_world(i);
+    protected_in_read = 0;
+    if (dynamic && apply_dynamic) {
+      auto end =
+          std::remove_if(result->begin(), result->end(), [&](const Point &p) {
+            if (!dynamic->removed(Eigen::Vector3d(p.x, p.y, p.z)))
+              return false;
+            if (c.dynamic.protect_ground) {
+              auto m = models.find(xy(p.x, p.y, c.tile_size));
+              if (m != models.end() &&
+                  m->second.supported(p.x, p.y, c.processing_leaf) &&
+                  std::abs(p.z - m->second.z(p.x, p.y)) <=
+                      c.free_height + 1e-6) {
+                ++protected_in_read;
+                return false;
+              }
+            }
+            return true;
+          });
+      result->erase(end, result->end());
+    }
     cache[i] = result;
     return result;
   };
-  const bool need_ground = c.save_nonground || c.save_obstacles || c.save_grid;
+  const bool need_ground = c.save_nonground || c.save_obstacles ||
+                           c.save_grid ||
+                           (c.dynamic.enabled && c.dynamic.protect_ground);
   const auto left = std::size_t((c.window_scans - c.stride_scans) / 2),
              right = std::size_t(c.window_scans - c.stride_scans) - left;
-  std::map<Key, std::vector<Plane>> hypotheses;
+  Hypotheses hypotheses;
   // Pass one: local fitting only. Retain compatible observations of each tile
   // so a later sparse/occluded window cannot reintroduce already observed
   // ground.
@@ -657,22 +792,18 @@ YAML::Node process(const Config &input, bool overwrite) {
       count.finite += cloud->size();
       count.nonfinite += scans[i].points - cloud->size();
       ++count.core_scans;
-      if (c.save_full)
+      if (c.save_full && !dynamic)
         for (const auto &p : *cloud)
           full.add(p);
     }
     if (need_ground) {
       ++count.windows;
       Cloud::Ptr context(new Cloud);
-      std::vector<Eigen::Vector3d> trajectory;
       for (std::size_t i = context_begin; i < context_end; ++i) {
         *context += *world(i);
-        trajectory.push_back(scans[i].position);
       }
-      auto local = ground_models(filter(context, c), trajectory, c, count);
+      auto local = fit_ground_candidates(filter(context, c), c, count);
       for (const auto &kv : local) {
-        if (!kv.second.accepted)
-          continue;
         auto &clusters = hypotheses[kv.first];
         const auto &observation = kv.second;
         double x = (kv.first.x + .5) * c.tile_size,
@@ -707,18 +838,32 @@ YAML::Node process(const Config &input, bool overwrite) {
       std::cout << "fit scans " << end << "/" << scans.size()
                 << " terrain_tiles=" << hypotheses.size() << std::endl;
   }
-  Models models;
   std::size_t conflicts = 0;
-  for (const auto &kv : hypotheses) {
-    const auto best = std::max_element(
-        kv.second.begin(), kv.second.end(),
-        [](const auto &a, const auto &b) { return a.support < b.support; });
-    models.emplace(kv.first, *best);
+  for (const auto &kv : hypotheses)
     if (kv.second.size() > 1)
       ++conflicts;
-  }
+  std::vector<Eigen::Vector3d> trajectory;
+  trajectory.reserve(scans.size());
+  for (const auto &scan : scans)
+    trajectory.push_back(scan.position);
+  models = confirm_ground(hypotheses, trajectory, c, count);
   hypotheses.clear();
   cache.clear();
+  if (dynamic) {
+    apply_dynamic = true;
+    std::uint64_t retained = 0;
+    for (std::size_t i = 0; i < scans.size(); ++i) {
+      cache.clear();
+      auto cloud = world(i);
+      retained += cloud->size();
+      ground_protected_points += protected_in_read;
+      if (c.save_full)
+        for (const auto &p : *cloud)
+          full.add(p);
+    }
+    dynamic_removed_points = raw_finite_points - retained;
+    cache.clear();
+  }
   // Pass two: each scan contributes classified output exactly once. Models are
   // still local planes, never an all-map plane or extrapolated terrain surface.
   if (need_ground)
@@ -770,6 +915,10 @@ YAML::Node process(const Config &input, bool overwrite) {
                          std::max<std::uint64_t>(1, count.processed)
                   << std::endl;
     }
+  if (dynamic) {
+    count.finite = raw_finite_points;
+    count.nonfinite = count.input - raw_finite_points;
+  }
   if (count.core_scans != scans.size())
     throw std::logic_error("core scans processed more than once");
   if (c.save_full)
@@ -799,6 +948,17 @@ YAML::Node process(const Config &input, bool overwrite) {
   COUNT(candidate_planes);
   COUNT(accepted_planes);
 #undef COUNT
+  stats["dynamic_removal"]["enabled"] = c.dynamic.enabled;
+  stats["dynamic_removal"]["removed_points"] = dynamic_removed_points;
+  stats["dynamic_removal"]["ground_protected_points"] = ground_protected_points;
+  if (dynamic) {
+    const auto d = dynamic->statistics();
+    for (const auto &kv : d)
+      stats["dynamic_removal"][kv.first.as<std::string>()] = kv.second;
+    stats["dynamic_removal"]["sequence_span_sec"] =
+        scans.back().stamp - scans.front().stamp;
+  }
+  stats["ground_confirmation"] = "global_after_window_aggregation";
   stats["terrain_model_cells"] = models.size();
   stats["conflicting_model_cells"] = conflicts;
   stats["ground_model_coverage"] =

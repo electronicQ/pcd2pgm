@@ -1,8 +1,10 @@
 #pragma once
+#include "voxel_map_tools/dynamic_filter.hpp"
 #include <filesystem>
 #include <yaml-cpp/yaml.h>
 namespace voxel_map_tools {
 struct Config {
+  DynamicOptions dynamic;
   std::filesystem::path input_map, output_dir;
   bool save_full = true, save_nonground = true, save_obstacles = true,
        save_grid = true;

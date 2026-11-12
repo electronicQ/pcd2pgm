@@ -320,4 +320,132 @@ TEST_F(Fixture, GridIndependentOfAllOutputPcdVoxelSizesAndGridOnlyMode) {
   EXPECT_FALSE(fs::exists(root / "processed/map_nonground.pcd"));
   EXPECT_FALSE(fs::exists(root / "processed/map_obstacles.pcd"));
 }
+TEST_F(
+    Fixture,
+    DynamicLongStationaryObjectIsRemovedFromEveryOutputAfterLaterVisibility) {
+  map(scene(), 16);
+  auto rows = YAML::LoadFile((root / "scans.yaml").string());
+  for (int i = 0; i < 16; ++i) {
+    Cloud cloud = scene();
+    if (i <= 10)
+      add(cloud, 2, 0, .8, 909);
+    add(cloud, 5, 0, .2, 919);
+    for (auto &p : cloud)
+      p.z -= 1.2f;
+    pcl::io::savePCDFileBinary(
+        (root / "scans" / (std::to_string(i) + ".pcd")).string(), cloud);
+    rows[i]["points"] = cloud.size();
+    rows[i]["pose"] = std::vector<double>{0, 0, 1.2, 0, 0, 0, 1};
+  }
+  std::ofstream(root / "scans.yaml") << rows;
+  auto c = config();
+  auto off = process(c);
+  EXPECT_TRUE(tag(read("map_full.pcd"), 909));
+  c.dynamic.enabled = true;
+  c.dynamic.ray_stride_scans = 1;
+  c.dynamic.voxel_m = .08;
+  c.dynamic.ray_tolerance_m = .04;
+  auto on = process(c, true);
+  EXPECT_GT(on["dynamic_removal"]["removed_points"].as<int>(), 0);
+  EXPECT_EQ(on["counts"]["input"].as<int>(), off["counts"]["input"].as<int>());
+  EXPECT_EQ(on["counts"]["finite"].as<int>(),
+            off["counts"]["finite"].as<int>());
+  for (const auto &file :
+       {"map_full.pcd", "map_nonground.pcd", "map_obstacles.pcd"})
+    EXPECT_FALSE(tag(read(file), 909));
+  EXPECT_TRUE(tag(read("map_full.pcd"), 1));
+  EXPECT_TRUE(tag(read("map_full.pcd"), 300));
+  std::ofstream(root / "config.yaml") << c.yaml();
+  auto loaded = load_config(root / "config.yaml");
+  EXPECT_TRUE(loaded.dynamic.enabled);
+  EXPECT_TRUE(loaded.dynamic.protect_ground);
+  EXPECT_DOUBLE_EQ(loaded.dynamic.voxel_m, .08);
+  rows[1]["stamp"] = rows[0]["stamp"].as<double>();
+  std::ofstream(root / "scans.yaml") << rows;
+  EXPECT_THROW(process(c, true), std::runtime_error);
+}
+TEST_F(Fixture, ReliableGroundIsRecoveredAfterGrazingFreeRays) {
+  map(scene(), 8);
+  auto rows = YAML::LoadFile((root / "scans.yaml").string());
+  for (int i = 0; i < 8; ++i) {
+    Cloud cloud;
+    if (i == 0)
+      cloud = scene();
+    add(cloud, 5, .06, .03, 919);
+    for (auto &p : cloud)
+      p.z -= 1.2f;
+    pcl::io::savePCDFileBinary(
+        (root / "scans" / (std::to_string(i) + ".pcd")).string(), cloud);
+    rows[i]["points"] = cloud.size();
+    rows[i]["pose"] = std::vector<double>{0, 0, 1.2, 0, 0, 0, 1};
+  }
+  std::ofstream(root / "scans.yaml") << rows;
+  auto c = config();
+  c.dynamic.enabled = true;
+  c.dynamic.ray_stride_scans = 1;
+  c.dynamic.sensor_origin_imu = Eigen::Vector3d(0, .06, -1.14);
+  c.dynamic.ray_tolerance_m = .08;
+  c.dynamic.protect_ground = false;
+  auto unprotected = process(c);
+  c.dynamic.protect_ground = true;
+  auto protected_map = process(c, true);
+  EXPECT_GT(
+      protected_map["dynamic_removal"]["ground_protected_points"].as<int>(), 0);
+  EXPECT_GT(protected_map["output_points"]["full"].as<int>(),
+            unprotected["output_points"]["full"].as<int>());
+}
+TEST_F(Fixture,
+       LaterTrajectoryConfirmsEarlierIsolatedGroundDespiteDominantCeiling) {
+  map(scene(), 3);
+  auto rows = YAML::LoadFile((root / "scans.yaml").string());
+  for (int i = 0; i < 3; ++i) {
+    Cloud world;
+    if (i == 0)
+      for (int x = 0; x < 16; ++x)
+        for (int y = 0; y < 16; ++y)
+          add(world, 4.08 + .12 * x, .08 + .12 * y, 0, 1);
+    if (i == 1)
+      for (int x = 0; x < 32; ++x)
+        for (int y = 0; y < 32; ++y)
+          add(world, 4.04 + .058 * x, .04 + .058 * y, 3, 300);
+    if (i == 2)
+      add(world, 5, .5, 0, 1);
+    Eigen::Vector3d pose =
+        i == 2 ? Eigen::Vector3d(5, .5, 1.2) : Eigen::Vector3d(0, 0, 1.2);
+    for (auto &p : world) {
+      p.x -= pose.x();
+      p.y -= pose.y();
+      p.z -= pose.z();
+    }
+    pcl::io::savePCDFileBinary(
+        (root / "scans" / (std::to_string(i) + ".pcd")).string(), world);
+    rows[i]["points"] = world.size();
+    rows[i]["pose"] =
+        std::vector<double>{pose.x(), pose.y(), pose.z(), 0, 0, 0, 1};
+  }
+  std::ofstream(root / "scans.yaml") << rows;
+  auto c = config();
+  c.window_scans = c.stride_scans = 1;
+  auto result = process(c);
+  EXPECT_EQ(result["ground_confirmation"].as<std::string>(),
+            "global_after_window_aggregation");
+  EXPECT_GT(result["grid"]["free_cells"].as<int>(), 0);
+  EXPECT_GT(result["conflicting_model_cells"].as<int>(), 0);
+  EXPECT_FALSE(tag(read("map_nonground.pcd"), 1));
+  EXPECT_TRUE(tag(read("map_nonground.pcd"), 300));
+  EXPECT_EQ(result["output_points"]["obstacles"].as<int>(), 0);
+}
+TEST_F(Fixture, UnvisitedDisconnectedGroundIsNotFilledByGlobalAggregation) {
+  Cloud floor;
+  for (int x = 0; x < 16; ++x)
+    for (int y = 0; y < 16; ++y)
+      add(floor, 10 + .12 * x, 10 + .12 * y, 0, 1);
+  map(floor, 2);
+  auto c = config();
+  c.window_scans = c.stride_scans = 1;
+  auto result = process(c);
+  EXPECT_EQ(result["counts"]["accepted_planes"].as<int>(), 0);
+  EXPECT_EQ(result["grid"]["free_cells"].as<int>(), 0);
+  EXPECT_TRUE(tag(read("map_nonground.pcd"), 1));
+}
 } // namespace
