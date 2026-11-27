@@ -1,0 +1,69 @@
+# 原方案对照：只将动态地面保护改为±0.08m；空闲高度±0.10m，障碍0.10～1.50m。
+input_map: /home/gzq/voxel_slam_ws/maps/mutifastliosam_sc_map
+output_dir: /home/gzq/voxel_slam_ws/maps/mutifastliosam_sc_map/processed_raycast_ground008
+outputs:
+  save_full: true
+  save_nonground: true
+  save_obstacles: true
+  save_grid: true
+  full_leaf_m: 0.2
+  nonground_leaf_m: 0.2
+  obstacles_leaf_m: 0.1
+  save_cleaned_scans: false
+window:
+  scans: 20
+  stride_scans: 10
+preprocess:
+  leaf_m: 0.1
+  radius_filter_enabled: false
+  radius_m: 0.3
+  min_neighbors: 3
+ground:
+  tile_size_m: 2
+  halo_m: 0.5
+  max_slope_deg: 25
+  fit_distance_m: 0.08
+  min_support: 30
+  min_inlier_ratio: 0.3
+  ransac_iterations: 300
+  seed_radius_m: 2
+  sensor_height_min_m: 0.2
+  sensor_height_max_m: 2.5
+  continuity_height_m: 0.15
+  continuity_angle_deg: 10
+  remove_height_m: 0.1
+  free_height_m: 0.1
+obstacles:
+  min_height_m: 0.1
+  max_height_m: 1.5
+grid:
+  resolution_m: 0.1
+  margin_m: 1
+  max_cells: 100000000
+dynamic_removal:
+  enabled: true
+  protect_ground: true
+  min_free_ratio: 0.2
+  voxel_m: 0.15
+  ray_tolerance_m: 0.06
+  endpoint_margin_m: 0.3
+  min_range_m: 0.5
+  max_range_m: 30
+  time_bin_sec: 1
+  min_free_bins: 3
+  min_free_span_sec: 2
+  occupied_time_margin_sec: 1
+  ray_stride_scans: 1
+  ray_optimization: true
+  ray_threads: 4
+  sensor_origin_imu_m:
+  - 0
+  - 0
+  - 0
+  backend: raycast
+  sensor_rotation_imu_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+  ground_protection_height_m: 0.08

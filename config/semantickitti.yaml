@@ -1,0 +1,81 @@
+# HDL64公开片段示例；V4位姿已包含地面真值对齐所需变换，不重复叠加。
+input_map: /home/gzq/voxel_slam_ws/maps/semantickitti_05_2350_2670_erasor_sc_map
+output_dir: ''
+outputs:
+  save_full: true
+  save_nonground: true
+  save_obstacles: true
+  save_grid: true
+  save_cleaned_scans: false
+  full_leaf_m: 0.2
+  nonground_leaf_m: 0.2
+  obstacles_leaf_m: 0.1
+window:
+  scans: 20
+  stride_scans: 10
+preprocess:
+  leaf_m: 0.1
+  radius_filter_enabled: false
+  radius_m: 0.3
+  min_neighbors: 3
+ground:
+  tile_size_m: 2.0
+  halo_m: 0.5
+  max_slope_deg: 25.0
+  fit_distance_m: 0.08
+  min_support: 30
+  min_inlier_ratio: 0.3
+  ransac_iterations: 300
+  seed_radius_m: 2.0
+  sensor_height_min_m: 0.2
+  sensor_height_max_m: 2.5
+  continuity_height_m: 0.15
+  continuity_angle_deg: 10.0
+  remove_height_m: 0.1
+  free_height_m: 0.1
+obstacles:
+  min_height_m: 0.1
+  max_height_m: 1.5
+grid:
+  resolution_m: 0.1
+  margin_m: 1.0
+  max_cells: 100000000
+dynamic_removal:
+  enabled: true
+  backend: freedom
+  protect_ground: false
+  sensor_origin_imu_m:
+  - 0.0
+  - 0.0
+  - 0.0
+  sensor_rotation_imu_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+  freedom:
+    sub_voxel_m: 0.1
+    voxel_depth: 2
+    block_depth: 5
+    sensor_min_range_m: 2.7
+    sensor_max_range_m: 80.0
+    sensor_min_z_m: -20.0
+    sensor_max_z_m: 20.0
+    raycast_max_range_m: 80.0
+    raycast_min_z_m: -10.0
+    raycast_max_z_m: 10.0
+    counts_to_free: 6
+    counts_to_revert: 20
+    threads: 8
+    raycast_enhancement: true
+    horizontal_fov_deg: 360.0
+    vertical_upper_deg: 2.0
+    vertical_lower_deg: -24.8
+    vertical_lines: 64
+    depth_min_range_m: 0.2
+    enhancement_max_range_m: 80.0
+    enhancement_margin_m: 0.2
+    inpaint_size: 3
+    erosion_size: 0
+    min_enhancement_area: 0.0
+    depth_top_margin: 0.0

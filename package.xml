@@ -4,6 +4,7 @@
   <description>Offline v4 scan-map fusion, local ground removal and Nav2 map export.</description>
   <maintainer email="gzq@example.com">gzq</maintainer><license>BSD-3-Clause</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>freedom</depend>
   <depend>libpcl-all-dev</depend><depend>yaml-cpp</depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

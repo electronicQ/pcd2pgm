@@ -1,0 +1,84 @@
+# FreeDOM替换动态判定，关闭本工具地面保护；后面的地面拟合/去地面/障碍/栅格仍开启。
+# input_map 为输入V4地图包；output_dir 为本方案独立输出目录，已有结果默认拒绝覆盖。
+input_map: /home/gzq/voxel_slam_ws/maps/mutifastliosam_sc_map
+output_dir: /home/gzq/voxel_slam_ws/maps/mutifastliosam_sc_map/processed_freedom_no_ground_protection
+outputs:
+  full_leaf_m: 0.2
+  nonground_leaf_m: 0.2
+  obstacles_leaf_m: 0.1
+  save_cleaned_scans: false
+  save_full: true
+  save_grid: true
+  save_nonground: true
+  save_obstacles: true
+window:
+  scans: 20
+  stride_scans: 10
+preprocess:
+  leaf_m: 0.1
+  min_neighbors: 3
+  radius_filter_enabled: false
+  radius_m: 0.3
+ground:
+  continuity_angle_deg: 10
+  continuity_height_m: 0.15
+  fit_distance_m: 0.08
+  free_height_m: 0.1
+  halo_m: 0.5
+  max_slope_deg: 25
+  min_inlier_ratio: 0.3
+  min_support: 30
+  ransac_iterations: 300
+  remove_height_m: 0.1
+  seed_radius_m: 2
+  sensor_height_max_m: 2.5
+  sensor_height_min_m: 0.2
+  tile_size_m: 2
+obstacles:
+  max_height_m: 1.5
+  min_height_m: 0.1
+grid:
+  margin_m: 1
+  max_cells: 100000000
+  resolution_m: 0.1
+dynamic_removal:
+  backend: freedom
+  enabled: true
+  freedom:
+    block_depth: 5
+    counts_to_free: 3
+    counts_to_revert: 20
+    conservative_connectivity: 26 # 保守邻域：0仅自身，或6/18/26；默认26。
+    depth_min_range_m: 0.2
+    depth_top_margin: 0.0
+    enhancement_margin_m: 0.2
+    enhancement_max_range_m: 30.0
+    erosion_size: 1
+    horizontal_fov_deg: 360.0
+    inpaint_size: 3
+    min_enhancement_area: 0.0
+    raycast_enhancement: true
+    raycast_max_range_m: 80.0
+    raycast_max_z_m: 10.0
+    raycast_min_z_m: -10.0
+    sensor_max_range_m: 80.0
+    sensor_max_z_m: 20.0
+    sensor_min_range_m: 0.2
+    sensor_min_z_m: -20.0
+    sub_voxel_m: 0.1
+    threads: 4
+    vertical_lines: 16
+    vertical_lower_deg: -15.0
+    vertical_upper_deg: 15.0
+    voxel_depth: 2
+  protect_ground: false
+  ground_protection_height_m: 0.10 # 仅动态删点保护的上下高度带；与 ground.free_height_m 空闲观测高度独立。
+  sensor_origin_imu_m:
+  - 0.0
+  - 0.0
+  - 0.0
+  sensor_rotation_imu_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0

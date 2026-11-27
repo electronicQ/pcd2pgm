@@ -1,13 +1,15 @@
-# zoulang1111 已验证配置：开启动态剔除，采用跨窗口聚合后的全局地面确认。
-# 处理参数与 2026-11-12 enabled.yaml 测试一致；输出改为地图包下 processed/。
+# 室外默认配置：mutifastliosam，2m分区、10%支持比例。
+# FreeDOM：26邻域、0.10m粗体素、地面保护±0.10m；障碍高度0.10～1.50m。
+# 采用跨窗口聚合后的全局地面确认，输出地图包下 processed/。
 # 路径相对于本配置文件；input_map 应指向包含 manifest.yaml/scans.yaml 的 v4 地图包。
-input_map: /home/gzq/voxel_slam_ws/maps/zoulang1111_sc_map
+input_map: /home/gzq/voxel_slam_ws/maps/mutifastliosam_sc_map
 output_dir: '' # 留空：<input_map>/processed；已有结果须显式 --overwrite。
 outputs:
   save_full: true # 保存动态清理后的完整点云 map_full.pcd。
   save_nonground: true # 保存去地面点云；未知地面区域的点仍保留。
   save_obstacles: true # 保存满足局部地面高度范围的障碍点云。
   save_grid: true # 保存 Nav2 三态栅格 map.pgm 和 map.yaml。
+  save_cleaned_scans: false # 可选：输出 cleaned_scan_map/ 独立V4定位地图包；逐帧动态清理，保留地面/原坐标和位姿，不再次降采样。
   full_leaf_m: 0.20 # 完整 PCD 的体素边长，单位 m。
   nonground_leaf_m: 0.20 # 去地面 PCD 的体素边长，单位 m。
   obstacles_leaf_m: 0.10 # 障碍 PCD 的体素边长；不影响栅格生成。
@@ -23,12 +25,13 @@ preprocess:
 # 地面先跨窗口聚合候选，再使用全程轨迹及邻区高度/法向连续性统一审核。
 # 下列门限保持约束；不通过无条件填灰区来扩大空闲区域。
 ground:
+  mode: global_partitioned # 默认跨窗口全局确认；消融可选 window_partitioned / window_single。
   tile_size_m: 2.0 # 局部地面 XY 分区边长，单位 m。
   halo_m: 0.5 # 拟合使用的分区边界上下文余量，单位 m。
   max_slope_deg: 25.0 # 候选地面相对水平面的最大坡度。
   fit_distance_m: 0.08 # RANSAC 平面内点的距离阈值。
   min_support: 30 # 候选平面最少内点数。
-  min_inlier_ratio: 0.30 # 内点数占局部拟合点云的最低比例。
+  min_inlier_ratio: 0.10 # 内点数占完整扩展分区点集的最低比例；室内、室外均为10%。
   ransac_iterations: 300 # 每次平面拟合的最大迭代次数。
   seed_radius_m: 2.0 # 全程轨迹附近选择地面种子的水平半径。
   sensor_height_min_m: 0.20 # 保存的 IMU 位置相对种子地面的最低高度。
@@ -38,28 +41,62 @@ ground:
   remove_height_m: 0.10 # 已知地面处保留 h>此值；地面以下也移除，未知处保留。
   free_height_m: 0.10 # 仅 |h|<=此值的观测支持空闲栅格。
 obstacles:
-  min_height_m: 0.30 # 沿地图 Z 方向到局部地面的有符号高度，包含端点。
+  min_height_m: 0.10 # 室外障碍物相对地面的最低竖直高度，包含端点；空闲带独立配置。
   max_height_m: 1.50 # 障碍物相对局部地面的最高高度，包含端点。
 grid:
   resolution_m: 0.10 # 栅格分辨率，单位 m/格；未知不自动填充。
   margin_m: 1.0 # 地图有效观测边界外的留白余量。
   max_cells: 100000000 # 防止异常坐标导致超大图片；不裁掉数据以满足限制。
 
-# 离线动态点剔除：使用整个序列（含后续帧），不受 window.scans 限制。
-# 静止十秒后才移动的物体，仍可由更晚的“射线穿过原位置”证据删除。
-# 未被可靠看穿/被遮挡的位置保留；不是按出现次数或类别删除行人。
+# FreeDOM 离线动态清理：顺序整合全部扫描，再按最终静态子体素状态筛选原始帧。
+# 原始帧 XYZI、坐标、位姿保持；超出 sensor 范围的点保守保留，单独统计。
+# 参数按速腾16线设置；其他雷达须调整视场、线数和外参，不能直接套用。
 dynamic_removal:
-  enabled: true # true：清理点用于全部 PCD 与栅格；由原始观测拟合可靠地面作恢复保护。
-  protect_ground: true # 恢复可靠地面容差带内的点，避免掠地射线误删地面。
-  voxel_m: 0.15 # 动态判据的三维体素边长，与输出采样独立。
-  ray_tolerance_m: 0.06 # 射线与已观测体素中心的最大横向距离，越大越激进。
-  endpoint_margin_m: 0.30 # 返回点前的保护距离；不把表面附近或其后方当作空闲。
-  min_range_m: 0.50 # 射线提供空闲证据的最小距离。
-  max_range_m: 30.0 # 射线提供空闲证据的最大距离。
-  time_bin_sec: 1.0 # 同一时间桶内无论多少射线都只投一票。
-  min_free_ratio: 0.20 # 空闲时间桶/(空闲+占据时间桶)，不是点数比例。
-  min_free_bins: 3 # 至少三个不同时间桶的明确空闲证据。
-  min_free_span_sec: 2.0 # 空闲证据时间跨度至少两秒。
-  occupied_time_margin_sec: 1.0 # 与占据观测同桶或相邻一秒的空闲证据作废。
-  ray_stride_scans: 3 # 所有帧收集占据证据，每三帧检查射线；不是只看三帧。
-  sensor_origin_imu_m: [0.0, 0.0, 0.0] # LiDAR 原点在保存的 IMU 坐标系下的位置，单位 m。
+  enabled: true # false：关闭清理；地面提取和栅格生成仍正常运行。
+  backend: freedom # 默认 FreeDOM；raycast 可复现旧的时间桶射线算法。
+  protect_ground: true # 与原射线方案一致：恢复可靠地面带内的点；FreeDOM+此保护不等同其原生输出。
+  ground_protection_height_m: 0.10 # 仅动态删点保护的上下高度带；与 ground.free_height_m 空闲观测高度独立。
+  sensor_origin_imu_m: [0.0, 0.0, 0.0] # LiDAR 在保存的 IMU 坐标系中的平移，单位 m。
+  sensor_rotation_imu_xyzw: [0.0, 0.0, 0.0, 1.0] # LiDAR→IMU 四元数，顺序 x,y,z,w。
+  # 以下仅 backend: raycast 生效，完整保留原逐帧/缓存/4线程方案的参数。
+  voxel_m: 0.15 # 旧算法的动态判据体素；不等同 FreeDOM 静态细体素。
+  ray_tolerance_m: 0.06 # 射线到已观测体素均值的横向容差。
+  endpoint_margin_m: 0.30 # 返回点前的保护距离，FreeDOM 没有完全等价参数。
+  min_range_m: 0.50
+  max_range_m: 30.0
+  time_bin_sec: 1.0 # 秒级证据桶；不是 FreeDOM 的帧计数。
+  min_free_ratio: 0.20
+  min_free_bins: 3
+  min_free_span_sec: 2.0
+  occupied_time_margin_sec: 1.0
+  ray_optimization: true
+  ray_threads: 4
+  ray_stride_scans: 1
+  # 以下仅 backend: freedom 生效；本次试验不支持直接照搬旧算法数值。
+  freedom:
+    sub_voxel_m: 0.10 # 静态空间精细体素边长，与输出 PCD 采样独立。
+    voxel_depth: 0 # 粗体素边长=细体素边长*2^voxel_depth，此处0.10m，与细体素相同。
+    block_depth: 5 # 索引块边长=细体素边长*2^block_depth，此处3.2m。
+    sensor_min_range_m: 0.20 # 参与清理的最小测距；范围外原始点保留。
+    sensor_max_range_m: 80.0 # 参与清理的最大测距，单位 m。
+    sensor_min_z_m: -20.0 # 相对当前 LiDAR 原点的地图Z高度下限。
+    sensor_max_z_m: 20.0 # 相对当前 LiDAR 原点的地图Z高度上限。
+    raycast_max_range_m: 80.0 # 自由空间射线的最大距离。
+    raycast_min_z_m: -10.0 # 自由空间射线高度下限，地图Z方向。
+    raycast_max_z_m: 10.0 # 自由空间射线高度上限。
+    counts_to_free: 3 # FreeDOM 空闲计数阈值，不是旧算法的秒级时间桶数。
+    counts_to_revert: 20 # 空间状态反转所需占据计数阈值。
+    conservative_connectivity: 26 # 保守邻域：0仅自身，或6/18/26；默认26。
+    threads: 4 # FreeDOM 内部线程数；逐帧整合顺序不变。
+    raycast_enhancement: true # 使用深度图增强射线；视场参数须与实际雷达一致。
+    horizontal_fov_deg: 360.0
+    vertical_upper_deg: 15.0 # 速腾16线垂直视场上界，度。
+    vertical_lower_deg: -15.0 # 速腾16线垂直视场下界，度。
+    vertical_lines: 16 # 深度图行数，匹配雷达扫描线数。
+    depth_min_range_m: 0.20
+    enhancement_max_range_m: 30.0 # 增强射线最远距离；不限制真实返回射线的80m范围。
+    enhancement_margin_m: 0.20 # 增强深度的表面保护余量。
+    inpaint_size: 3 # 深度图补洞邻域。
+    erosion_size: 1
+    min_enhancement_area: 0.0
+    depth_top_margin: 0.0
